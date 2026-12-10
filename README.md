@@ -1,61 +1,135 @@
 # eval-math-lean
 
-Zero-dependency Lean 4 formalization of core LLM evaluation mathematics: confusion-matrix metrics, Cohen's kappa, Rogan-Gladen bias correction for imperfect LLM judges, and unbiased `pass@k`.
+Machine-checked Lean 4 proofs for the math behind LLM evaluation: confusion matrices, Cohen's kappa, Rogan-Gladen judge bias correction, Prediction-Powered Inference (PPI and PPI++), and `pass@k`.
 
-All proofs run over Lean 4's built-in exact rationals (`Rat`), compile in a few seconds with `lake build`, and contain zero `sorry`, zero custom `axiom`, and zero `native_decide`.
+## What this is (even if you have never used Lean)
 
-## Why formalize LLM eval math in Lean 4?
+People have been formalizing constitutions and tax codes in Lean 4 lately. I wanted to see what happens when you try the same thing on LLM evaluation.
 
-Most LLM evaluation guidance is engineering advice ("look at your data", "start with binary Pass/Fail"). Translating prose advice into Lean proves nothing.
+Most writing about LLM evals is practical engineering advice ("look at your traces", "use binary Pass/Fail"). Translating advice into a theorem prover does not prove anything. You would just make up axioms and let the compiler rubber-stamp them.
 
-The statistical formulas behind LLM-as-a-Judge calibration and benchmark scoring are different. When you ask Lean's kernel to prove a rule of thumb, the proof refuses to compile until every hidden assumption is written down explicitly. Doing that on standard judge-calibration formulas surfaces exact boundaries and concrete edge cases that prose summaries often gloss over:
+The statistics underneath LLM evals are a different story. When teams use one LLM to grade another (an "LLM as a judge") or estimate multi-try success rates (`pass@k`), they rely on real mathematical formulas and shortcuts.
 
-1. **When does improving TPR beat improving TNR?**
-   The Rogan-Gladen estimator is symmetric if you swap Pass and Fail (`roganGladen_pass_fail_symmetry`). At equal judge accuracy (`TPR = TNR`), TPR calibration noise dominates TNR calibration noise **if and only if** `θ² / P > (1 - θ)² / F`, where `θ` is the true pass rate and `P, F` are the numbers of labeled passes and fails (`tprVariance_gt_tnrVariance_iff_of_eq_rates`).
-   - For a new agent passing only 20% of the time (`θ = 1/5`, `P = F = 50`, `TPR = TNR = 4/5`), **TNR variance is 16× larger than TPR variance** (`low_pass_rate_tnr_dominates`).
-   - Even when `θ = 60%`, if your test set has 90 labeled passes and only 10 labeled fails, **TNR variance is still 4× larger than TPR variance** (`scarce_failures_tnr_dominates`).
+Lean 4 is a programming language with a strict mathematical proof checker built into the compiler. If you try to prove a claim in Lean and skip a hidden assumption, the code simply refuses to compile. Everything in this repo uses Lean's built-in exact rational numbers (`Rat`), has zero external dependencies (no Mathlib download), builds in a few seconds, and contains no `sorry`, no custom axioms, and no `native_decide`.
 
-2. **Test-set-only bootstrapping collapses on small unlabeled batches.**
-   When a judge scores perfectly on the human-labeled test set (`fp = 0, fn = 0`), every valid test-set resample has `TPR* = 1` and `TNR* = 1`. A bootstrap that resamples only the test set returns the exact same value (`p_obs`) on every iteration, giving a zero-width confidence interval (`testOnly_bootstrap_zero_spread`) — even on a 30-trace CI batch whose true binomial variance is `θ(1 - θ) / m > 0` (`perfect_judge_unlabeled_variance_pos`).
+## What the proof checker actually turned up
 
-3. **Distribution shift breaks bias correction silently.**
-   Exact recovery (`roganGladen_exact_recovery`) requires the judge's production error rates `(TPR_prod, TNR_prod)` to match its test-set rates `(TPR_test, TNR_test)`. If a prompt change introduces a new failure mode that drops `TNR_prod` from `90%` to `60%` at true pass rate `80%`, the "bias-corrected" estimate reports `87.5%` — `+7.5` percentage points of hidden bias (`shift_bias_counterexample`).
+Writing these proofs out forced a handful of unwritten assumptions into the open. None of this says existing eval guides are wrong in the situations they were written for. It just pins down the exact edges where common rules of thumb stop holding.
 
-4. **Clipping to `[0, 1]` introduces strict boundary bias.**
-   A symmetric unbiased perturbation `1 ± ε` around `θ = 1` has unclipped expectation `1`, but clipping to `[0, 1]` pulls the expectation strictly down to `1 - ε / 2` (`clipping_biases_down_at_one`), and symmetrically up to `+ε / 2` at `θ = 0` (`clipping_biases_up_at_zero`).
+### 1. Improving TPR does not always shrink your confidence interval the most
 
-5. **Cohen's kappa collapses under class skew (Prevalence Paradox).**
-   Two judges both achieve **90% raw agreement** on 100 traces (`balanced90` vs. `skewed90`), yet Cohen's kappa drops from `4/5` (`0.80`) on a balanced split to `16/141` (`≈ 0.113`) on a skewed split (`cohenKappa_prevalence_paradox`). Meanwhile, a trivial always-Pass judge hits `90%` raw accuracy at 90% prevalence while scoring `TNR = 0`, `Youden's J = 0`, and `κ = 0` (`alwaysPass_ninety_percent_example`, `cohenKappa_alwaysPass_eq_zero`).
+When an LLM judge grades production outputs, it makes false positives and false negatives, so its raw pass rate is biased. The Rogan-Gladen formula uses the judge's True Positive Rate (TPR, how often it catches real passes) and True Negative Rate (TNR, how often it catches real failures) on a human-labeled test set to back out the true pass rate.
 
-6. **Naive plug-in `pass@k` underestimates finite-sample success.**
-   Proves bounds, `pass@1 = c / n`, and monotonicity in both `c` and `k` for the hypergeometric unbiased estimator `1 - C(n - c, k) / C(n, k)` (`EvalMath/PassAtK.lean`), plus concrete gaps against the biased plug-in formula `1 - (1 - c/n)^k` (e.g., `100%` vs. `75%` at `n = 2, c = 1, k = 2`, and `100%` vs. `≈ 67.2%` at `n = 5, c = 1, k = 5`).
+A common rule of thumb says that improving TPR narrows your confidence interval more than improving TNR. Try proving that in Lean and the proof stalls, because the formula is symmetric when you swap Pass and Fail (`roganGladen_pass_fail_symmetry`).
 
-## Module Map
+At equal judge accuracy (`TPR = TNR`), TPR calibration noise beats TNR calibration noise if and only if `θ² / P > (1 - θ)² / F`, where `θ` is the true pass rate and `P` and `F` are how many passes and failures you labeled (`tprVariance_gt_tnrVariance_iff_of_eq_rates`).
 
-| Module | Contents | Key Theorems |
-| --- | --- | --- |
-| [`EvalMath/RatOrder.lean`](EvalMath/RatOrder.lean) | Exact rational inequality and `clipUnit` lemmas | `clipUnit_of_mem_unit`, `div_lt_div_cross`, `div_div_div_cancel_right` |
-| [`EvalMath/ConfusionMatrix.lean`](EvalMath/ConfusionMatrix.lean) | Binary confusion matrix (`tp, tn, fp, fn`), `TPR`, `TNR`, `Youden's J` | `observedPassRate_eq_mixture`, `alwaysPass_metrics`, `alwaysPass_ninety_percent_example` |
-| [`EvalMath/CohenKappa.lean`](EvalMath/CohenKappa.lean) | Chance-corrected agreement `κ = (p_o - p_e) / (1 - p_e)` | `cohenKappa_closed_form`, `cohenKappa_eq_one_iff`, `cohenKappa_alwaysPass_eq_zero`, `cohenKappa_prevalence_paradox` |
-| [`EvalMath/RoganGladen.lean`](EvalMath/RoganGladen.lean) | Rogan-Gladen correction, sensitivity, delta-method variance, shift, bootstrap collapse, clipping bias | `roganGladen_exact_recovery`, `roganGladen_pass_fail_symmetry`, `sensitivityTPR_gt_sensitivityTNR_iff`, `tprVariance_gt_tnrVariance_iff_of_eq_rates`, `shift_bias_exact`, `testOnly_bootstrap_zero_spread`, `perfect_judge_unlabeled_variance_pos`, `clipping_biases_down_at_one` |
-| [`EvalMath/PassAtK.lean`](EvalMath/PassAtK.lean) | Hypergeometric `pass@k` vs. naive plug-in | `passAtK_one_eq_rate`, `passAtK_bounds`, `passAtK_mono_c`, `passAtK_mono_k`, `naivePassAtK_underestimates_examples` |
-| [`Main.lean`](Main.lean) | Executable printing concrete numerical witnesses | `lake exe eval-math-lean` |
+- On a brand-new agent passing 20% of the time (`θ = 1/5`, `P = F = 50`, `TPR = TNR = 80%`), TNR variance is 16 times larger than TPR variance (`low_pass_rate_tnr_dominates`).
+- Even at a 60% pass rate, if your test set has 90 labeled passes and only 10 labeled failures, TNR variance is still 4 times larger (`scarce_failures_tnr_dominates`).
 
-## Build and Verify
+### 2. Bootstrapping only the test set gives zero-width intervals on small batches
 
-Requires Lean 4 via [`elan`](https://github.com/leanprover/elan) (toolchain pinned in [`lean-toolchain`](lean-toolchain)).
+A popular way to build a 95% confidence interval around the Rogan-Gladen estimate (for instance, in early versions of `judgy`) is to bootstrap the human-labeled test set while holding the unlabeled pass rate `p_obs` fixed.
+
+That is fine when you score thousands of production traces. On a small CI run of 30 traces, it hides real sampling noise. If your judge happens to get every test-set example right (`fp = 0, fn = 0`), every valid resample of the test set still has `TPR = 1` and `TNR = 1`. Every bootstrap iteration returns the exact same number, so the reported interval has width zero (`testOnly_bootstrap_zero_spread`). Meanwhile, the actual binomial variance of 30 traces at an 80% pass rate is `2/375` (a standard error of about 7.3 percentage points, `perfect_judge_small_batch_example`).
+
+### 3. Bias correction breaks quietly under distribution shift
+
+Rogan-Gladen exact recovery (`roganGladen_exact_recovery`) only compiles if the judge's error rates on new production traces match its error rates on the test set you calibrated it on.
+
+Suppose your app's true pass rate is 80%, and your judge scored 90% TPR and 90% TNR on the test set. You edit a prompt, introduce a new failure mode the judge misses, and its production TNR drops to 60%. The "bias-corrected" estimate now reports 87.5% (`shift_bias_counterexample`). That is +7.5 percentage points of error while your test-set confidence interval stays narrow.
+
+### 4. Untuned Prediction-Powered Inference can be worse than ignoring the judge
+
+Prediction-Powered Inference (PPI) is a newer alternative to Rogan-Gladen. Instead of dividing by `TPR + TNR - 1`, you take the judge's average on `N` unlabeled traces and subtract its average error on `n` human-labeled traces. Because there is no division by judge quality, PPI stays unbiased even for a coin-flip judge where Rogan-Gladen divides by zero (`ppi_unbiased_when_roganGladen_singular`).
+
+Variance is where untuned PPI can bite you. Standard untuned PPI (`λ = 1`) has strictly higher variance than throwing the LLM judge away and using only your human labels whenever `2 * Cov(Y, f) < (1 + n/N) * Var(f)` (`standard_ppi_worse_than_classical_iff`).
+
+With 100 human labels and 1,000 unlabeled traces, an uncorrelated judge makes untuned PPI variance 2.1 times worse than ignoring the judge completely (`uncorrelated_judge_hurts_untuned_ppi`). Tuned PPI++ picks the variance-minimizing weight `λ* = Cov(Y, f) / ((1 + n/N) * Var(f))` (`ppi_pp_minimizes_variance`):
+
+- For the useless judge, `λ* = 0`, so it ignores the judge and never loses to human labels alone (`ppi_pp_never_worse_than_classical`).
+- For a strong judge (`ρ = 0.80`), `λ* = 8/11` cuts variance from `1/400` down to `23/22000`. That gives tighter estimates from 100 human labels than you would get from 239 human labels with no LLM judge (`strong_judge_ppi_pp_gain`).
+
+Like Rogan-Gladen, standard PPI also relies on a shift assumption: it stays unbiased under distribution shift if and only if the judge's average error `E[f - Y]` does not change (`standard_ppi_shift_invariant_iff`).
+
+### 5. Clipping to `[0, 1]` introduces bias near 0% and 100%
+
+Most implementations clip corrected pass rates into `[0, 1]`. Around `θ = 1`, a symmetric unbiased error (`1 + ε` half the time, `1 - ε` half the time) averages to `1` before clipping, and drops to `1 - ε/2` after clipping (`clipping_biases_down_at_one`). The mirror image happens at `θ = 0`, pushing the mean up to `+ε/2` (`clipping_biases_up_at_zero`).
+
+### 6. Why accuracy and Cohen's kappa both mislead on skewed traces
+
+A lazy judge that outputs Pass for everything gets 90% accuracy on a dataset with 90 passes and 10 fails, while catching zero failures (`TNR = 0`, `Youden's J = 0`, `κ = 0`; `alwaysPass_ninety_percent_example`, `cohenKappa_alwaysPass_eq_zero`).
+
+Cohen's kappa catches that trap, which is why teams like it. Under heavy class skew, though, kappa runs into the Prevalence Paradox (`cohenKappa_prevalence_paradox`). Two judges both agree with humans 90% of the time on 100 examples:
+
+- On a balanced split (`45 TP, 45 TN, 5 FP, 5 FN`), `κ = 4/5` (`0.80`).
+- On a skewed production split (`89 TP, 1 TN, 5 FP, 5 FN`), `κ = 16/141` (about `0.113`).
+
+Checking TPR and TNR separately tells you what is actually happening in both cases.
+
+### 7. Naive `pass@k` undercounts small-sample success
+
+For code generation or multi-try agents, the unbiased estimator from `n` samples with `c` passes is `1 - C(n - c, k) / C(n, k)` (`EvalMath/PassAtK.lean` proves its `[0, 1]` bounds, `pass@1 = c / n`, and monotonicity in both `c` and `k`).
+
+If you use the naive plug-in formula `1 - (1 - c/n)^k` instead, finite samples look worse than they are (`naivePassAtK_underestimates_examples`). With `n = 2` samples and `c = 1` pass, drawing `k = 2` samples is guaranteed to contain the pass (`pass@2 = 100%`), while the naive formula reports `3/4` (`75%`). At `n = 5, c = 1, k = 5`, true `pass@5` is `100%` and the naive formula gives `2101/3125` (about `67.2%`).
+
+## Repo layout
+
+| File | What is inside |
+| --- | --- |
+| [`EvalMath/RatOrder.lean`](EvalMath/RatOrder.lean) | Exact rational inequality and `clipUnit` helper lemmas |
+| [`EvalMath/ConfusionMatrix.lean`](EvalMath/ConfusionMatrix.lean) | Binary confusion matrix (`tp, tn, fp, fn`), TPR, TNR, accuracy, Youden's J, mixture identity |
+| [`EvalMath/CohenKappa.lean`](EvalMath/CohenKappa.lean) | Cohen's kappa closed form, upper bound, always-Pass theorem, Prevalence Paradox |
+| [`EvalMath/RoganGladen.lean`](EvalMath/RoganGladen.lean) | Rogan-Gladen recovery, Pass/Fail symmetry, TPR vs. TNR variance boundary, shift bias, bootstrap collapse, clipping bias |
+| [`EvalMath/PPI.lean`](EvalMath/PPI.lean) | Prediction-Powered Inference and PPI++ unbiasedness, shift condition, variance minimization, noisy-judge and strong-judge witnesses |
+| [`EvalMath/PassAtK.lean`](EvalMath/PassAtK.lean) | Exact binomial coefficients, unbiased `pass@k` properties, naive plug-in bias witnesses |
+| [`Main.lean`](Main.lean) | Small executable that prints the concrete numbers behind each theorem |
+
+## Running it yourself
+
+Install Lean 4 via [`elan`](https://github.com/leanprover/elan). The toolchain version is pinned in [`lean-toolchain`](lean-toolchain).
 
 ```bash
-# Build and kernel-check every proof (no external dependencies)
+# Check every proof with Lean's kernel
 lake build
 
-# Run the concrete numerical witness demo
+# Print the concrete numerical witnesses
 lake exe eval-math-lean
+```
+
+Running `lake exe eval-math-lean` prints:
+
+```text
+1. Always-Pass judge on 90 Passes, 10 Fails:
+   accuracy = 9/10 (~90.0%), TPR = 1, TNR = 0, Youden's J = 0, kappa = 0
+
+2. Cohen's kappa Prevalence Paradox (both 90% raw agreement, N = 100):
+   balanced (45 TP, 45 TN, 5 FP, 5 FN): accuracy = 9/10 (~90.0%), kappa = 4/5 (~80.0%)
+   skewed   (89 TP,  1 TN, 5 FP, 5 FN): accuracy = 9/10 (~90.0%), kappa = 16/141 (~11.3%)
+
+3. Rogan-Gladen TPR vs TNR variance dominance (equal TPR = TNR = 4/5):
+   low pass rate (theta = 20%, P = F = 50):   Var_TPR = 2/5625, Var_TNR = 32/5625 (TNR is 16x larger)
+   scarce fails  (theta = 60%, P = 90, F = 10): Var_TPR = 2/1125, Var_TNR = 8/1125 (TNR is 4x larger)
+
+4. Distribution shift breaks Rogan-Gladen correction:
+   true theta = 4/5 (80%), TNR drifts 90% -> 60% in prod: corrected estimate = 7/8 (~87.5%) (+3/40 (~7.5%) bias)
+
+5. Small unlabeled CI batch (m = 30, theta = 80%, perfect test-set judge):
+   test-set-only bootstrap spread = 0, true finite-sample variance = 2/375
+
+6. Prediction-Powered Inference (n = 100 human labels, N = 1000 judge calls):
+   uncorrelated judge (cov = 0): classical = 1/400, untuned PPI = 21/4000 (2.1x worse), PPI++ = 1/400
+   strong judge (rho = 0.80):    classical = 1/400, untuned PPI = 1/800, PPI++ (lambda* = 8/11) = 23/22000 (beats 239 human labels)
+
+7. Unbiased pass@k vs naive plug-in 1 - (1 - c/n)^k:
+   n = 2, c = 1, k = 2: unbiased pass@2 = 1, naive = 3/4 (~75.0%)
+   n = 5, c = 1, k = 5: unbiased pass@5 = 1, naive = 2101/3125 (~67.2%)
 ```
 
 ## References
 
-- W. J. Rogan and B. Gladen (1978), *Estimating Prevalence from the Results of a Screening Test*, American Journal of Epidemiology 107(1):71–76.
-- J. Cohen (1960), *A Coefficient of Agreement for Nominal Scales*, Educational and Psychological Measurement 20(1):37–46.
+- W. J. Rogan and B. Gladen (1978), *Estimating Prevalence from the Results of a Screening Test*, American Journal of Epidemiology 107(1):71-76.
+- J. Cohen (1960), *A Coefficient of Agreement for Nominal Scales*, Educational and Psychological Measurement 20(1):37-46.
+- A. N. Angelopoulos, S. Bates, C. Fannjiang, M. I. Jordan, and T. Zrnic (2023), *Prediction-Powered Inference*, Science 382(6671):669-674, and *PPI++: Efficient Prediction-Powered Inference* (arXiv:2311.01453).
 - M. Chen et al. (2021), *Evaluating Large Language Models Trained on Code* (`pass@k` estimator).
-- Practical LLM-as-a-Judge calibration workflows popularized by Hamel Husain and Shreya Shankar ([`hamel.dev`](https://hamel.dev), [`ai-evals-course/judgy`](https://github.com/ai-evals-course/judgy)).
+- Practical LLM-as-a-Judge calibration workflows by Hamel Husain and Shreya Shankar ([`hamel.dev`](https://hamel.dev), [`ai-evals-course/judgy`](https://github.com/ai-evals-course/judgy)).

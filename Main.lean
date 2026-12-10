@@ -38,6 +38,16 @@ def main : IO Unit := do
   let vTotal := totalDeltaVariance (4 / 5) 1 1 50 50 30
   IO.println s!"   test-set-only bootstrap spread = 0, true finite-sample variance = {vTotal}"
 
-  IO.println "\n6. Unbiased pass@k vs naive plug-in 1 - (1 - c/n)^k:"
+  IO.println "\n6. Prediction-Powered Inference (n = 100 human labels, N = 1000 judge calls):"
+  let vClass := classicalVar (1 / 4) 100
+  let vBadPpi := ppiVar (1 / 4) (1 / 4) 0 100 1000 1
+  let vBadPpiPp := ppiVar (1 / 4) (1 / 4) 0 100 1000 (optimalLambda (1 / 4) 0 100 1000)
+  IO.println s!"   uncorrelated judge (cov = 0): classical = {vClass}, untuned PPI = {vBadPpi} (2.1x worse), PPI++ = {vBadPpiPp}"
+  let lamStar := optimalLambda (1 / 4) (1 / 5) 100 1000
+  let vGoodPpi := ppiVar (1 / 4) (1 / 4) (1 / 5) 100 1000 1
+  let vGoodPpiPp := ppiVar (1 / 4) (1 / 4) (1 / 5) 100 1000 lamStar
+  IO.println s!"   strong judge (rho = 0.80):    classical = {vClass}, untuned PPI = {vGoodPpi}, PPI++ (lambda* = {lamStar}) = {vGoodPpiPp} (beats 239 human labels)"
+
+  IO.println "\n7. Unbiased pass@k vs naive plug-in 1 - (1 - c/n)^k:"
   IO.println s!"   n = 2, c = 1, k = 2: unbiased pass@2 = {passAtK 2 1 2}, naive = {fmtPct (naivePassAtK 2 1 2)}"
   IO.println s!"   n = 5, c = 1, k = 5: unbiased pass@5 = {passAtK 5 1 5}, naive = {fmtPct (naivePassAtK 5 1 5)}"

@@ -1,0 +1,10 @@
+name = "eval-math-lean"
+version = "0.1.0"
+defaultTargets = ["EvalMath", "eval-math-lean"]
+
+[[lean_lib]]
+name = "EvalMath"
+
+[[lean_exe]]
+name = "eval-math-lean"
+root = "Main"

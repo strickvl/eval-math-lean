@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Lean 4 / Lake build artifacts
+.lake/
+lake-packages/
+*.olean
+*.ilean
+*.trace
